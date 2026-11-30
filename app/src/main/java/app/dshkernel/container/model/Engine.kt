@@ -44,5 +44,6 @@ data class Stage(
 data class Diagnosis(
     val stages: List<Stage> = emptyList(),
     val engineVersion: String? = null,
-    val ok: Boolean = false
+    val ok: Boolean = false,
+    val token: String? = null
 )

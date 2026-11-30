@@ -62,13 +62,11 @@ fun DiagnosticsScreen(
         version = result.engineVersion
         failed = !result.ok
         if (result.ok) {
-            // 探测阶段使用的 token 可能与配置里的不同（自动发现），这里回填
-            val tokenInConfig = engine.token
-            if (tokenInConfig.isBlank()) {
-                resolvedToken = HealthProbe.discoverToken(engine.host) ?: ""
-            }
+            // 用探测阶段实际生效的 token（可能来自 agent 自动发现）
+            val token = result.token ?: engine.token
+            resolvedToken = token
             delay(350)
-            onReady(engine.copy(token = resolvedToken.ifBlank { engine.token }))
+            onReady(engine.copy(token = token))
         }
     }
 

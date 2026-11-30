@@ -42,6 +42,34 @@ object HealthProbe {
         }.getOrNull()
     }
 
+    /**
+     * 预先完成 token → 303 → Set-Cookie 这条链，并把拿到的 cookie 灌进 WebView。
+     * 这样 WebView 只需要加载根路径，就不会停在空白页。
+     */
+    suspend fun primeSession(baseUrl: String, token: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = URL("$baseUrl/?token=$token").openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 3000
+            conn.readTimeout = 6000
+            conn.requestMethod = "GET"
+            val code = conn.responseCode
+            runCatching { conn.inputStream?.close() }
+            conn.disconnect()
+
+            var count = 0
+            val web = android.webkit.CookieManager.getInstance()
+            web.setAcceptCookie(true)
+            for (cookie in cookieManager.cookieStore.cookies) {
+                val domain = cookie.domain.removePrefix(".")
+                web.setCookie("http://$domain", "${cookie.name}=${cookie.value}; path=/")
+                count++
+            }
+            web.flush()
+            code == 200 && count > 0
+        }.getOrDefault(false)
+    }
+
     suspend fun diagnose(engine: Engine, onStage: (List<Stage>) -> Unit): Diagnosis =
         withContext(Dispatchers.IO) {
             cookieManager.cookieStore.removeAll()
@@ -141,7 +169,7 @@ object HealthProbe {
                 Regex("\"version\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
             }.getOrNull()
 
-            Diagnosis(stages.toList(), version, true)
+            Diagnosis(stages.toList(), version, true, token)
         }
 
     private fun head(url: String, follow: Boolean = true): Int {
