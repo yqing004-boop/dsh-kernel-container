@@ -1,11 +1,14 @@
 package app.dshkernel.container.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.net.Uri
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -15,10 +18,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,13 +34,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.dshkernel.container.core.HealthProbe
@@ -44,9 +52,11 @@ import kotlinx.coroutines.delay
 /**
  * 全屏承载 dsh 官方 Web UI。
  *
- * 关键点：dsh 的鉴权是「一次性 token → 303 跳转 → Set-Cookie」这条链路。
- * WebView 直接带 ?token= 时，某些情况下跳转会丢失 cookie，最终停在空白页。
- * 这里先在网络层把 cookie 拿到手，灌进 WebView 的 CookieManager，再加载根路径。
+ * 鉴权链路：token → 303 → Set-Cookie(HttpOnly)。先在网络层把 cookie 拿到，
+ * 灌进 WebView 的 CookieManager，再加载根路径，避免停在 401 空白页。
+ *
+ * 调试：顶部色条点一下展开，能看到 WebView 的 console error 与 HTTP 错误，
+ * 页面上万一白屏可以凭这些行定位是哪一步挂的。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -62,8 +72,13 @@ fun WebViewScreen(
     var phase by remember { mutableStateOf("正在建立会话…") }
     var targetUrl by remember { mutableStateOf<String?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
+    val logs = remember { mutableStateListOf<String>() }
+
+    fun log(line: String) {
+        if (logs.size > 40) logs.removeAt(0)
+        logs.add(line)
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -75,33 +90,12 @@ fun WebViewScreen(
 
     LaunchedEffect(attempt) {
         phase = "正在建立会话…"
-        errorText = null
         loaded = false
-        val token = engine.token.ifBlank {
-            HealthProbe.discoverToken(engine.host).orEmpty()
-        }
-        val primed = if (token.isNotBlank()) {
-            HealthProbe.primeSession(engine.baseUrl, token)
-        } else false
-
+        logs.clear()
+        val token = engine.token.ifBlank { HealthProbe.discoverToken(engine.host).orEmpty() }
+        val primed = if (token.isNotBlank()) HealthProbe.primeSession(engine.baseUrl, token) else false
+        log("token=${if (token.isBlank()) "无" else token.take(8) + "…"} cookie=${if (primed) "已注入" else "未取到"}")
         targetUrl = engine.baseUrl + "/"
-        phase = if (primed) "" else "未取得会话 cookie，直接加载…"
-
-        // 加载后再检查一次页面是否真的渲染出来
-        delay(2500)
-        val wv = webView
-        if (wv != null) {
-            wv.evaluateJavascript(
-                "(function(){try{return (document.body&&document.body.innerText||'').trim().length}catch(e){return -1}})()"
-            ) { value ->
-                val len = value?.replace("\"", "")?.toIntOrNull() ?: -1
-                if (len in 0..3) {
-                    // 页面空：退回带 token 的 URL 再试一次
-                    wv.loadUrl("${engine.baseUrl}/?token=$token")
-                    errorText = "页面为空，已重试带 token 加载"
-                }
-            }
-        }
         phase = ""
     }
 
@@ -114,7 +108,7 @@ fun WebViewScreen(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(if (showBar) 44.dp else 3.dp)
+                .height(if (showBar) 40.dp else 3.dp)
                 .background(status)
         ) {
             if (showBar) {
@@ -130,8 +124,8 @@ fun WebViewScreen(
         Box(Modifier.fillMaxSize()) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { context ->
-                    WebView(context).apply {
+                factory = { ctx ->
+                    WebView(ctx).apply {
                         val self = this
                         settings.apply {
                             javaScriptEnabled = true
@@ -151,6 +145,15 @@ fun WebViewScreen(
                         WebView.setWebContentsDebuggingEnabled(true)
 
                         webViewClient = object : WebViewClient() {
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                view?.evaluateJavascript(
+                                    "window.addEventListener('error',function(e){console.error('JSERR '+e.message+' @ '+e.filename+':'+e.lineno)});" +
+                                        "window.addEventListener('unhandledrejection',function(e){console.error('PROMISE '+e.reason)});",
+                                    null
+                                )
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 status = StatusColors.ok
@@ -164,12 +167,33 @@ fun WebViewScreen(
                                 super.onReceivedError(view, request, error)
                                 if (request?.isForMainFrame == true) {
                                     status = StatusColors.fail
-                                    errorText = "加载失败：${error?.description ?: "未知"}"
+                                    log("主文档失败 ${error?.description}")
+                                }
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                response: WebResourceResponse?
+                            ) {
+                                super.onReceivedHttpError(view, request, response)
+                                if (response != null && response.statusCode >= 400) {
+                                    log("HTTP ${response.statusCode} ${request?.url?.path?.takeLast(60)}")
                                 }
                             }
                         }
 
                         webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                val text = msg?.message() ?: return false
+                                if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR ||
+                                    text.startsWith("JSERR") || text.startsWith("PROMISE")
+                                ) {
+                                    log("${text.take(120)} @${msg.lineNumber()}")
+                                }
+                                return false
+                            }
+
                             override fun onShowFileChooser(
                                 webView: WebView?,
                                 callback: ValueCallback<Array<Uri>>?,
@@ -188,19 +212,24 @@ fun WebViewScreen(
                             }
                         }
 
+                        setOnLongClickListener {
+                            showBar = !showBar
+                            true
+                        }
+
                         webView = this
                     }
                 },
                 update = { wv ->
                     val url = targetUrl
                     if (!loaded && url != null) {
+                        log("load $url")
                         wv.loadUrl(url)
                         loaded = true
                     }
                 }
             )
 
-            // 加载中的遮罩
             if (phase.isNotEmpty()) {
                 Box(
                     Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
@@ -208,28 +237,36 @@ fun WebViewScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(strokeWidth = 2.dp)
-                        androidx.compose.foundation.layout.Spacer(
-                            Modifier.height(14.dp)
-                        )
+                        Spacer(Modifier.height(14.dp))
                         Text(phase, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
 
-            errorText?.let { msg ->
-                Box(
+            // 日志面板：顶部色条点一下开关
+            if (showBar) {
+                Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(16.dp)
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .heightIn(max = 220.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.97f))
                         .padding(12.dp)
-                        .align(Alignment.TopCenter)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Text(
-                        msg,
-                        style = MaterialTheme.typography.labelSmall,
-                        textAlign = TextAlign.Start
-                    )
+                    Text("诊断日志（${logs.size}）", style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.height(6.dp))
+                    if (logs.isEmpty()) {
+                        Text("暂无错误", style = MaterialTheme.typography.labelSmall)
+                    } else {
+                        logs.forEach {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
                 }
             }
         }
