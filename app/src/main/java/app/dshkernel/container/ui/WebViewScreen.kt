@@ -1,8 +1,10 @@
 package app.dshkernel.container.ui
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Message
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -162,6 +164,8 @@ fun WebViewScreen(
                             mediaPlaybackRequiresUserGesture = false
                             allowFileAccess = true
                             cacheMode = WebSettings.LOAD_DEFAULT
+                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = true
                         }
                         CookieManager.getInstance().apply {
                             setAcceptCookie(true)
@@ -245,6 +249,40 @@ fun WebViewScreen(
                         }
 
                         webChromeClient = object : WebChromeClient() {
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val ctx = view?.context ?: return false
+                                val popup = WebView(ctx)
+                                popup.webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        v: WebView?,
+                                        req: WebResourceRequest?
+                                    ): Boolean {
+                                        val u = req?.url?.toString() ?: return false
+                                        // DeepSeek OAuth 授权页交给系统浏览器，回调打到本机引擎
+                                        if (u.contains("deepseek.com") || u.contains("/oauth")) {
+                                            log("OAuth → 系统浏览器")
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(u))
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                            return true
+                                        }
+                                        return false
+                                    }
+                                }
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                transport.webView = popup
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
                             override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
                                 val text = msg?.message() ?: return false
                                 if (msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR ||
