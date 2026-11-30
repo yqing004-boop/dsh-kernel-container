@@ -6,9 +6,13 @@ on:
     branches: [main]
     tags: ['v*']
 
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
 
     steps:
@@ -21,17 +25,24 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+      - name: Prepare Android SDK
+        run: |
+          set -e
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ls "$ANDROID_HOME/platforms" || true
 
       - name: Restore signing keystore
         run: |
           if [ -n "${{ secrets.DSHKC_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.DSHKC_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/keystore.jks"
-            echo "keystore restored"
+            echo "keystore restored: $(stat -c%s keystore.jks) bytes"
           else
             echo "no keystore secret; build will be unsigned"
           fi
@@ -49,7 +60,7 @@ jobs:
           DSHKC_KEY_PASSWORD: ${{ secrets.DSHKC_KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Show APK size
+      - name: Show APK
         run: ls -lh app/build/outputs/apk/release/ || true
 
       - name: Upload APK
