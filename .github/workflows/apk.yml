@@ -1,0 +1,60 @@
+name: APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Restore signing keystore
+        run: |
+          if [ -n "${{ secrets.DSHKC_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.DSHKC_KEYSTORE_BASE64 }}" | base64 -d > "$GITHUB_WORKSPACE/keystore.jks"
+            echo "keystore restored"
+          else
+            echo "no keystore secret; build will be unsigned"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build release APK
+        env:
+          DSHKC_KEYSTORE_PATH: ${{ github.workspace }}/keystore.jks
+          DSHKC_STORE_PASSWORD: ${{ secrets.DSHKC_STORE_PASSWORD }}
+          DSHKC_KEY_ALIAS: ${{ secrets.DSHKC_KEY_ALIAS }}
+          DSHKC_KEY_PASSWORD: ${{ secrets.DSHKC_KEY_PASSWORD }}
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Show APK size
+        run: ls -lh app/build/outputs/apk/release/ || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-kernel-container-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error

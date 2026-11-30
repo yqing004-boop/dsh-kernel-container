@@ -1,0 +1,13 @@
+[Unit]
+Description=DSH Dock local agent (token/health)
+After=network.target dsh.service
+
+[Service]
+Type=simple
+Environment=PATH=/opt/node24/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/node24/bin/node /opt/dsh-dock/agent.js
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

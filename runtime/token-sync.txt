@@ -1,0 +1,27 @@
+#!/bin/bash
+# 把 dsh 当前 token 同步到手机 Download 目录，供 App 读取
+OUT=/mnt/download/.dsh-token
+T=$(journalctl -u dsh --no-pager -n 500 2>/dev/null | grep -oP "token=\K[^\"&[:space:]]+" | tail -1)
+[ -z "$T" ] && exit 0
+echo "http://127.0.0.1:3080/?token=$T" > /tmp/.dsh-token.new
+if ! cmp -s /tmp/.dsh-token.new "$OUT" 2>/dev/null; then
+  mv /tmp/.dsh-token.new "$OUT" 2>/dev/null && chmod 644 "$OUT"
+fi
+---
+[Unit]
+Description=Sync DSH web token to Download
+After=dsh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dsh-token-sync.sh
+---
+[Unit]
+Description=Periodic DSH token sync
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=30
+
+[Install]
+WantedBy=timers.target

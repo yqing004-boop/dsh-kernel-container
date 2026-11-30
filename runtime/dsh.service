@@ -1,0 +1,16 @@
+[Unit]
+Description=DeepSeek Harness Web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root
+Environment=HOME=/root
+Environment=PATH=/opt/node24/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/node24/bin/dsh web --no-open --port 3080
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
