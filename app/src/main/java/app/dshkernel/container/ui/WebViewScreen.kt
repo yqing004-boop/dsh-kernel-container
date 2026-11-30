@@ -48,6 +48,9 @@ import app.dshkernel.container.core.HealthProbe
 import app.dshkernel.container.model.Engine
 import app.dshkernel.container.ui.theme.StatusColors
 import kotlinx.coroutines.delay
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * 全屏承载 dsh 官方 Web UI。
@@ -55,9 +58,31 @@ import kotlinx.coroutines.delay
  * 鉴权链路：token → 303 → Set-Cookie(HttpOnly)。先在网络层把 cookie 拿到，
  * 灌进 WebView 的 CookieManager，再加载根路径，避免停在 401 空白页。
  *
- * 调试：顶部色条点一下展开，能看到 WebView 的 console error 与 HTTP 错误，
- * 页面上万一白屏可以凭这些行定位是哪一步挂的。
+ * 调试：顶部色条点一下展开，能看到 WebView 的 console error 与 HTTP 错误。
+ *
+ * 重要：dsh 前端用了 ES2024 的 Promise.withResolvers 等新 API，
+ * 旧版 Android System WebView（< Chrome 119）不支持会直接白屏。
+ * 这里在主文档层面注入 polyfill，不要求用户更新系统组件。
  */
+private const val POLYFILL = """
+(function(){
+  if(typeof Promise.withResolvers!=='function'){
+    Promise.withResolvers=function(){
+      var resolve,reject;
+      var promise=new Promise(function(res,rej){resolve=res;reject=rej;});
+      return {promise:promise,resolve:resolve,reject:reject};
+    };
+  }
+  if(!Object.groupBy){Object.groupBy=function(items,keyFn){return Array.from(items).reduce(function(acc,item){var k=keyFn(item);(acc[k]=acc[k]||[]).push(item);return acc;},Object.create(null));};}
+  if(!Map.groupBy){Map.groupBy=function(items,keyFn){var m=new Map();Array.from(items).forEach(function(item){var k=keyFn(item);if(!m.has(k))m.set(k,[]);m.get(k).push(item);});return m;};}
+  if(!Array.prototype.toSorted){Array.prototype.toSorted=function(cmp){return Array.prototype.slice.call(this).sort(cmp);};}
+  if(!Array.prototype.toReversed){Array.prototype.toReversed=function(){return Array.prototype.slice.call(this).reverse();};}
+  if(!Array.prototype.with){Array.prototype.with=function(i,v){var a=Array.prototype.slice.call(this);a[i<0?a.length+i:i]=v;return a;};}
+  if(!Set.prototype.union){Set.prototype.union=function(o){var r=new Set(this);for(var v of o)r.add(v);return r;};}
+  if(!Set.prototype.intersection){Set.prototype.intersection=function(o){var r=new Set();for(var v of o)if(this.has(v))r.add(v);return r;};}
+  if(!Set.prototype.difference){Set.prototype.difference=function(o){var r=new Set(this);for(var v of o)r.delete(v);return r;};}
+})();
+"""
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebViewScreen(
@@ -145,6 +170,42 @@ fun WebViewScreen(
                         WebView.setWebContentsDebuggingEnabled(true)
 
                         webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val url = request?.url?.toString() ?: return null
+                                if (request.isForMainFrame != true) return null
+                                if (!url.startsWith(engine.baseUrl)) return null
+                                return try {
+                                    val conn = URL(url).openConnection() as HttpURLConnection
+                                    conn.instanceFollowRedirects = false
+                                    conn.connectTimeout = 4000
+                                    conn.readTimeout = 10000
+                                    CookieManager.getInstance().getCookie(engine.baseUrl)?.let {
+                                        conn.setRequestProperty("Cookie", it)
+                                    }
+                                    val code = conn.responseCode
+                                    if (code != 200) {
+                                        conn.disconnect()
+                                        return null
+                                    }
+                                    val html = conn.inputStream.bufferedReader().readText()
+                                    conn.disconnect()
+                                    val patched = if (html.contains("<head>")) {
+                                        html.replaceFirst("<head>", "<head><script>$POLYFILL</script>")
+                                    } else html
+                                    WebResourceResponse(
+                                        "text/html",
+                                        "utf-8",
+                                        ByteArrayInputStream(patched.toByteArray(Charsets.UTF_8))
+                                    )
+                                } catch (e: Exception) {
+                                    log("inject 失败: ${e.message}")
+                                    null
+                                }
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 super.onPageStarted(view, url, favicon)
                                 view?.evaluateJavascript(
