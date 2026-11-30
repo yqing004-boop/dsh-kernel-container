@@ -1,8 +1,6 @@
 package app.dshkernel.container.ui
 
 import android.annotation.SuppressLint
-import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -30,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -125,8 +124,9 @@ fun WebViewScreen(
                         ): Boolean {
                             fileCallback?.onReceiveValue(null)
                             fileCallback = callback
+                            val intent = params?.createIntent() ?: return false
                             return try {
-                                filePicker.launch(params?.createIntent())
+                                filePicker.launch(intent)
                                 true
                             } catch (e: Exception) {
                                 fileCallback = null
