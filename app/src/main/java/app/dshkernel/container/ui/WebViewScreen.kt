@@ -132,6 +132,7 @@ fun WebViewScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { context ->
                     WebView(context).apply {
+                        val self = this
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -145,7 +146,7 @@ fun WebViewScreen(
                         }
                         CookieManager.getInstance().apply {
                             setAcceptCookie(true)
-                            setAcceptThirdPartyCookies(this@apply, true)
+                            setAcceptThirdPartyCookies(self, true)
                         }
                         WebView.setWebContentsDebuggingEnabled(true)
 
