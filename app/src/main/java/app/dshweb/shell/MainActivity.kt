@@ -181,7 +181,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         ball.setOnLongClickListener {
-            barWrap.visibility = if (barWrap.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            doFold()
             true
         }
     }
@@ -235,6 +235,7 @@ class MainActivity : AppCompatActivity() {
             }))
         }
 
+        box.addView(row("🧹  瘦身（折叠老消息）") { dlg.dismiss(); doFold() })
         box.addView(row("＋  添加更多 AI") { dlg.dismiss(); addAiDialog(null) })
         box.addView(row("⚙  打开地址栏") {
             dlg.dismiss()
@@ -408,16 +409,18 @@ class MainActivity : AppCompatActivity() {
             if (u.isNotEmpty()) { retried = 0; web.loadUrl(u) }
         }
         findViewById<Button>(R.id.btnReload).setOnClickListener { reloadKeepingScroll() }
-        findViewById<Button>(R.id.btnFold).setOnClickListener {
-            web.evaluateJavascript("__dshg ? __dshg.fold($FOLD_KEEP) : 0") { n ->
-                toast("已折叠 ${(n ?: "0").trim('"')} 条老消息")
-            }
-        }
         findViewById<Button>(R.id.btnHide).setOnClickListener { barWrap.visibility = View.GONE }
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
                 findViewById<Button>(R.id.btnOpen).performClick(); true
             } else false
+        }
+    }
+
+    private fun doFold() {
+        web.evaluateJavascript("__dshg ? __dshg.fold($FOLD_KEEP) : 0") { n ->
+            val k = (n ?: "0").trim('"')
+            if (k == "0") toast("消息不多，无需瘦身") else toast("已折叠 $k 条老消息")
         }
     }
 

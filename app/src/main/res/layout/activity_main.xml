@@ -59,16 +59,6 @@
                     android:paddingRight="10dp" />
 
                 <Button
-                    android:id="@+id/btnFold"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="@string/fold"
-                    android:textSize="12sp"
-                    android:minWidth="0dp"
-                    android:paddingLeft="10dp"
-                    android:paddingRight="10dp" />
-
-                <Button
                     android:id="@+id/btnHide"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
