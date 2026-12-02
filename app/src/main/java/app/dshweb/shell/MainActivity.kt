@@ -3,6 +3,8 @@ package app.dshweb.shell
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebChromeClient
@@ -16,10 +18,14 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
 /**
- * 最小壳：只做一件事——把 dsh 的 Web UI 打开。
+ * 最小壳：打开 dsh Web UI。
  *
- * token 处理：启动时向本机 127.0.0.1:3081/token 取最新地址；
- * 取不到就用上次保存的地址，并在页面提示 authentication required 时自动重试。
+ * token：启动时向 127.0.0.1:3081/token 取；失败用上次地址，页面提示未授权时自动重试。
+ *
+ * 长对话保护（guard.js 注入）：
+ *   每 20 秒统计消息节点数与 JS 堆；
+ *   节点 > 600 → 折叠老消息（只 display:none，不删 DOM）；
+ *   节点 > 1800 且 5 秒无 DOM 变化 → 记滚动位置后重载。
  */
 class MainActivity : AppCompatActivity() {
 
@@ -28,6 +34,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var input: EditText
     private lateinit var prefs: SharedPreferences
     private var retried = 0
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var guard: String = ""
+    private var watching = false
+
+    private val FOLD_AT = 600
+    private val FOLD_KEEP = 200
+    private val RELOAD_AT = 1800
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,6 +52,9 @@ class MainActivity : AppCompatActivity() {
         web = findViewById(R.id.web)
         bar = findViewById(R.id.bar)
         input = findViewById(R.id.input)
+        guard = runCatching {
+            assets.open("guard.js").bufferedReader().readText()
+        }.getOrDefault("")
 
         web.settings.apply {
             javaScriptEnabled = true
@@ -52,12 +69,13 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // 页面若提示未授权，自动重新取一次 token 并重载（最多 2 次）
+                injectGuard(view)
+                restoreScroll(view)
+                // 未授权自动重试
                 view?.evaluateJavascript(
                     "(document.body && document.body.innerText || '').slice(0,120)"
                 ) { text ->
-                    val t = text ?: ""
-                    if (t.contains("authentication required") && retried < 2) {
+                    if ((text ?: "").contains("authentication required") && retried < 2) {
                         retried++
                         toast("未授权，正在重新取 token…")
                         loadWithToken(force = true)
@@ -79,7 +97,12 @@ class MainActivity : AppCompatActivity() {
                 web.loadUrl(u)
             }
         }
-        findViewById<Button>(R.id.btnReload).setOnClickListener { web.reload() }
+        findViewById<Button>(R.id.btnReload).setOnClickListener { reloadKeepingScroll() }
+        findViewById<Button>(R.id.btnFold).setOnClickListener {
+            web.evaluateJavascript("__dshg ? __dshg.fold($FOLD_KEEP) : 0") { n ->
+                toast("已折叠 ${(n ?: "0").trim('"')} 条老消息")
+            }
+        }
         findViewById<Button>(R.id.btnHide).setOnClickListener { bar.visibility = View.GONE }
         input.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -89,19 +112,68 @@ class MainActivity : AppCompatActivity() {
         }
 
         loadWithToken(force = false)
+        startWatch()
     }
+
+    private fun injectGuard(view: WebView?) {
+        if (guard.isBlank()) return
+        view?.evaluateJavascript(guard, null)
+    }
+
+    private fun restoreScroll(view: WebView?) {
+        val y = prefs.getInt("scroll", 0)
+        if (y <= 0) return
+        view?.postDelayed({
+            view.evaluateJavascript("__dshg && __dshg.restore($y)", null)
+        }, 1500)
+    }
+
+    private fun reloadKeepingScroll() {
+        web.evaluateJavascript(
+            "(document.scrollingElement||document.documentElement).scrollTop"
+        ) { v ->
+            val y = v?.trim('"')?.toFloatOrNull()?.toInt() ?: 0
+            prefs.edit().putInt("scroll", y).apply()
+            web.reload()
+        }
+    }
+
+    private fun startWatch() {
+        if (watching) return
+        watching = true
+        handler.post(object : Runnable {
+            override fun run() {
+                web.evaluateJavascript("__dshg ? JSON.stringify(__dshg.stats()) : ''") { raw ->
+                    val s = raw ?: ""
+                    if (s.length > 10) {
+                        val nodes = num(s, "nodes")
+                        val idle = num(s, "idleMs")
+                        when {
+                            nodes >= RELOAD_AT && idle > 5000 -> {
+                                toast("消息过多，正在自动刷新…")
+                                reloadKeepingScroll()
+                            }
+                            nodes >= FOLD_AT -> {
+                                web.evaluateJavascript("__dshg.fold($FOLD_KEEP)", null)
+                            }
+                        }
+                    }
+                }
+                handler.postDelayed(this, 20_000)
+            }
+        })
+    }
+
+    private fun num(json: String, key: String): Int =
+        Regex("\"$key\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     private fun loadWithToken(force: Boolean) {
         val saved = prefs.getString("url", "").orEmpty()
         Thread {
             val res = fetchTokenUrl()
             runOnUiThread {
-                val target = res.first
-                    ?: if (force && saved.isNotBlank()) saved
-                    else saved.ifBlank { "http://127.0.0.1:3080/" }
-                if (res.first == null && force) {
-                    toast("取 token 失败：${res.second ?: "未知"}")
-                } else if (res.first == null && res.second != null) {
+                val target = res.first ?: saved.ifBlank { "http://127.0.0.1:3080/" }
+                if (res.first == null && res.second != null) {
                     toast("取 token 失败：${res.second}")
                 }
                 input.setText(target)
@@ -114,7 +186,6 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    /** 从容器里的 dsh-dock-agent 取带 token 的地址；失败返回 (null, 错误原因)。 */
     private fun fetchTokenUrl(): Pair<String?, String?> = try {
         val conn = java.net.URL("http://127.0.0.1:3081/token")
             .openConnection() as java.net.HttpURLConnection
@@ -143,6 +214,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         web.destroy()
         super.onDestroy()
     }

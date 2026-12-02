@@ -4,5 +4,6 @@
     <string name="hint_url">http://127.0.0.1:3080/</string>
     <string name="open">打开</string>
     <string name="reload">重载</string>
+    <string name="fold">瘦身</string>
     <string name="hide">隐藏</string>
 </resources>
