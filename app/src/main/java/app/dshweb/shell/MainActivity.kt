@@ -82,14 +82,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (guard.isNotBlank() && !isTerminal(url)) view?.evaluateJavascript(guard, null)
-                if (!isTerminal(url)) restoreScroll(view) else {
-                    view?.postDelayed({
-                        view.evaluateJavascript("(document.body && document.body.innerText || '').length") { n ->
-                            val len = (n ?: "0").trim('"').toIntOrNull() ?: 0
-                            if (len < 5) toast("页面空白（文本长度=$len），可能 JS 没跑起来")
-                        }
-                    }, 5000)
-                }
+                if (!isTerminal(url)) restoreScroll(view)
                 view?.evaluateJavascript(
                     "(document.body && document.body.innerText || '').slice(0,120)"
                 ) { text ->
@@ -127,7 +120,9 @@ class MainActivity : AppCompatActivity() {
         web.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
                 val t = msg?.message() ?: return false
-                if (isTerminal(web.url)) toast("[js] ${t.take(120)}")
+                if (isTerminal(web.url) &&
+                    msg.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR
+                ) toast("[js] ${t.take(100)}")
                 return false
             }
 
@@ -522,7 +517,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun doFold() {
-        web.evaluateJavascript("__dshg ? __dshg.fold($FOLD_KEEP) : 0") { n ->
+        web.evaluateJavascript("typeof __dshg !== 'undefined' ? __dshg.fold($FOLD_KEEP) : 0") { n ->
             val k = (n ?: "0").trim('"')
             if (k == "0") toast("消息不多，无需瘦身") else toast("已折叠 $k 条老消息")
         }
@@ -533,7 +528,7 @@ class MainActivity : AppCompatActivity() {
     private fun restoreScroll(view: WebView?) {
         val y = prefs.getInt(scrollKey(), 0)
         if (y <= 0) return
-        view?.postDelayed({ view.evaluateJavascript("__dshg && __dshg.restore($y)", null) }, 1500)
+        view?.postDelayed({ view.evaluateJavascript("typeof __dshg !== 'undefined' && __dshg.restore($y)", null) }, 1500)
     }
 
     private fun reloadKeepingScroll() {
@@ -551,7 +546,7 @@ class MainActivity : AppCompatActivity() {
         watching = true
         handler.post(object : Runnable {
             override fun run() {
-                web.evaluateJavascript("__dshg ? JSON.stringify(__dshg.stats()) : ''") { raw ->
+                web.evaluateJavascript("typeof __dshg !== 'undefined' ? JSON.stringify(__dshg.stats()) : ''") { raw ->
                     val s = raw ?: ""
                     if (s.length > 10) {
                         val nodes = num(s, "nodes")
@@ -563,7 +558,7 @@ class MainActivity : AppCompatActivity() {
                                 toast("消息过多，正在自动刷新…")
                                 reloadKeepingScroll()
                             }
-                            nodes >= FOLD_AT -> web.evaluateJavascript("__dshg.fold($FOLD_KEEP)", null)
+                            nodes >= FOLD_AT -> web.evaluateJavascript("typeof __dshg !== 'undefined' && __dshg.fold($FOLD_KEEP)", null)
                         }
                     }
                 }
