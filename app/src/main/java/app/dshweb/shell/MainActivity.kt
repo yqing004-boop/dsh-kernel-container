@@ -82,7 +82,14 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (guard.isNotBlank() && !isTerminal(url)) view?.evaluateJavascript(guard, null)
-                if (!isTerminal(url)) restoreScroll(view)
+                if (!isTerminal(url)) restoreScroll(view) else {
+                    view?.postDelayed({
+                        view.evaluateJavascript("(document.body && document.body.innerText || '').length") { n ->
+                            val len = (n ?: "0").trim('"').toIntOrNull() ?: 0
+                            if (len < 5) toast("页面空白（文本长度=$len），可能 JS 没跑起来")
+                        }
+                    }, 5000)
+                }
                 view?.evaluateJavascript(
                     "(document.body && document.body.innerText || '').slice(0,120)"
                 ) { text ->
@@ -91,6 +98,16 @@ class MainActivity : AppCompatActivity() {
                         toast("未授权，正在重新取 token…")
                         openCurrent()
                     }
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: android.webkit.WebResourceRequest?,
+                error: android.webkit.WebResourceError?
+            ) {
+                if (isTerminal(web.url) && request?.isForMainFrame == true) {
+                    toast("加载失败：${error?.description}")
                 }
             }
 
@@ -108,6 +125,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         web.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                val t = msg?.message() ?: return false
+                if (isTerminal(web.url)) toast("[js] ${t.take(120)}")
+                return false
+            }
+
             override fun onShowFileChooser(
                 view: WebView?,
                 callback: ValueCallback<Array<Uri>>?,
