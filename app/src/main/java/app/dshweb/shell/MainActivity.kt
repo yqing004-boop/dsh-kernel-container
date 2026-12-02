@@ -188,7 +188,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- 圆角蓝色弹窗 ----------
 
-    private fun row(text: String, onClick: () -> Unit, onLong: (() -> Unit)? = null): TextView =
+    private fun row(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
         TextView(this).apply {
             this.text = text
             textSize = 16f
@@ -225,14 +225,14 @@ class MainActivity : AppCompatActivity() {
 
         list.forEach { ai ->
             val mark = if (ai.name == current) "● " else "○ "
-            box.addView(row(mark + ai.name, onClick = {
+            box.addView(row(mark + ai.name, onLong = {
+                dlg.dismiss()
+                editOrDelete(ai)
+            }) {
                 dlg.dismiss()
                 prefs.edit().putString("current", ai.name).apply()
                 openCurrent()
-            }, onLong = {
-                dlg.dismiss()
-                editOrDelete(ai)
-            }))
+            })
         }
 
         box.addView(row("🧹  瘦身（折叠老消息）") { dlg.dismiss(); doFold() })
