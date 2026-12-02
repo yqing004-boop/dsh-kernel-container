@@ -82,7 +82,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (guard.isNotBlank() && !isTerminal(url)) view?.evaluateJavascript(guard, null)
-                if (!isTerminal(url)) restoreScroll(view)
+                if (!isTerminal(url)) restoreScroll(view) else fixTerminalViewport(view)
                 view?.evaluateJavascript(
                     "(document.body && document.body.innerText || '').slice(0,120)"
                 ) { text ->
@@ -413,6 +413,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun isTerminal(url: String?): Boolean = url?.contains(":7681") == true
 
+    /** ttyd 页面没有 viewport meta，必须按设备宽度布局，否则 xterm 算错尺寸变黑屏。 */
+    private fun applyViewport(url: String) {
+        web.settings.apply {
+            if (isTerminal(url)) {
+                useWideViewPort = false
+                loadWithOverviewMode = false
+                textZoom = 100
+                builtInZoomControls = false
+                displayZoomControls = false
+            } else {
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
+        }
+    }
+
+    /** 终端页加载后补 viewport meta，并触发几次 resize 让 xterm 重新 fit。 */
+    private fun fixTerminalViewport(view: WebView?) {
+        val js = "(function(){ if(!document.querySelector('meta[name=viewport]')){" +
+            "var m=document.createElement('meta');m.name='viewport';" +
+            "m.content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';" +
+            "document.head.appendChild(m);}" +
+            "var fire=function(){window.dispatchEvent(new Event('resize'));};" +
+            "setTimeout(fire,300);setTimeout(fire,1000);setTimeout(fire,2000);})();"
+        view?.evaluateJavascript(js, null)
+    }
+
     // ---------- 悬浮窗服务 ----------
 
     private fun isOverlayRunning(): Boolean =
@@ -477,12 +504,14 @@ class MainActivity : AppCompatActivity() {
         val current = prefs.getString("current", "dsh") ?: "dsh"
         val entry = list.firstOrNull { it.name == current } ?: list.first()
         input.setText(entry.url)
-        if (entry.tokenUrl.isBlank()) { web.loadUrl(entry.url); return }
+        if (entry.tokenUrl.isBlank()) { applyViewport(entry.url); web.loadUrl(entry.url); return }
         Thread {
             val res = fetchTokenUrl(entry.tokenUrl)
             runOnUiThread {
                 if (res.first == null && res.second != null) toast("取 token 失败：${res.second}")
-                web.loadUrl(res.first ?: entry.url)
+                val target = res.first ?: entry.url
+                applyViewport(target)
+                web.loadUrl(target)
             }
         }.start()
     }
@@ -505,7 +534,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupBar() {
         findViewById<Button>(R.id.btnOpen).setOnClickListener {
             val u = input.text.toString().trim()
-            if (u.isNotEmpty()) { retried = 0; web.loadUrl(u) }
+            if (u.isNotEmpty()) { retried = 0; applyViewport(u); web.loadUrl(u) }
         }
         findViewById<Button>(R.id.btnReload).setOnClickListener { reloadKeepingScroll() }
         findViewById<Button>(R.id.btnHide).setOnClickListener { barWrap.visibility = View.GONE }
