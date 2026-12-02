@@ -149,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
         setupBall()
         setupBar()
+        buildKeyBar()
         ball.post { applySavedBallPos() }
         openCurrent()
         startWatch()
@@ -427,17 +428,74 @@ class MainActivity : AppCompatActivity() {
                 loadWithOverviewMode = true
             }
         }
+        showKeyBar(isTerminal(url))
     }
 
-    /** 终端页加载后补 viewport meta，并触发几次 resize 让 xterm 重新 fit。 */
+    /** 终端页加载后补 viewport meta，触发 resize，并注入按键助手。 */
     private fun fixTerminalViewport(view: WebView?) {
         val js = "(function(){ if(!document.querySelector('meta[name=viewport]')){" +
             "var m=document.createElement('meta');m.name='viewport';" +
             "m.content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';" +
             "document.head.appendChild(m);}" +
             "var fire=function(){window.dispatchEvent(new Event('resize'));};" +
-            "setTimeout(fire,300);setTimeout(fire,1000);setTimeout(fire,2000);})();"
+            "setTimeout(fire,300);setTimeout(fire,1000);setTimeout(fire,2000);" +
+            "var ta=function(){return document.querySelector('.xterm-helper-textarea');};" +
+            "window.__send=function(t){var e=ta();if(!e)return;e.focus();" +
+            "document.execCommand('insertText',false,t);};" +
+            "window.__key=function(k){var e=ta();if(!e)return;e.focus();" +
+            "e.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true}));};" +
+            "window.__ctrl=function(c){var e=ta();if(!e)return;e.focus();" +
+            "e.dispatchEvent(new KeyboardEvent('keydown',{key:c,ctrlKey:true,bubbles:true}));};" +
+            "})();"
         view?.evaluateJavascript(js, null)
+    }
+
+    // ---------- 终端快捷按键条 ----------
+
+    private lateinit var keybarWrap: View
+
+    private fun buildKeyBar() {
+        keybarWrap = findViewById(R.id.keybarWrap)
+        val bar = findViewById<LinearLayout>(R.id.keybar)
+        if (bar.childCount > 0) return
+        val keys = listOf(
+            "Esc" to "__key('Escape')",
+            "Tab" to "__key('Tab')",
+            "↑" to "__key('ArrowUp')",
+            "↓" to "__key('ArrowDown')",
+            "←" to "__key('ArrowLeft')",
+            "→" to "__key('ArrowRight')",
+            "^C" to "__ctrl('c')",
+            "^D" to "__ctrl('d')",
+            "^L" to "__ctrl('l')",
+            "/" to "__send('/')",
+            "|" to "__send('|')",
+            "-" to "__send('-')",
+            "~" to "__send('~')"
+        )
+        keys.forEach { (label, js) ->
+            val b = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(0xFFDDDDDD.toInt())
+                gravity = Gravity.CENTER
+                setPadding(26, 12, 26, 12)
+                setBackgroundResource(R.drawable.row_bg)
+                setOnClickListener {
+                    web.evaluateJavascript("if(typeof __send==='function'){ $js }", null)
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.rightMargin = 8
+            bar.addView(b, lp)
+        }
+    }
+
+    private fun showKeyBar(show: Boolean) {
+        keybarWrap.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     // ---------- 悬浮窗服务 ----------
