@@ -90,18 +90,4 @@
         android:textSize="18sp"
         android:elevation="8dp" />
 
-    <TextView
-        android:id="@+id/btnTopReload"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
-        android:layout_gravity="top|end"
-        android:layout_margin="10dp"
-        android:background="@drawable/ball_bg"
-        android:alpha="0.75"
-        android:gravity="center"
-        android:text="@string/top_reload"
-        android:textColor="#FFFFFF"
-        android:textSize="18sp"
-        android:elevation="6dp" />
-
 </FrameLayout>

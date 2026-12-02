@@ -81,8 +81,8 @@ class MainActivity : AppCompatActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (guard.isNotBlank()) view?.evaluateJavascript(guard, null)
-                restoreScroll(view)
+                if (guard.isNotBlank() && !isTerminal(url)) view?.evaluateJavascript(guard, null)
+                if (!isTerminal(url)) restoreScroll(view)
                 view?.evaluateJavascript(
                     "(document.body && document.body.innerText || '').slice(0,120)"
                 ) { text ->
@@ -92,6 +92,18 @@ class MainActivity : AppCompatActivity() {
                         openCurrent()
                     }
                 }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: android.webkit.HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                handler?.proceed(
+                    prefs.getString("ttyd_user", "admin") ?: "admin",
+                    prefs.getString("ttyd_pass", "131452") ?: "131452"
+                )
             }
         }
 
@@ -119,10 +131,6 @@ class MainActivity : AppCompatActivity() {
 
         setupBall()
         setupBar()
-        findViewById<TextView>(R.id.btnTopReload).setOnClickListener {
-            toast("刷新页面…")
-            reloadKeepingScroll()
-        }
         ball.post { applySavedBallPos() }
         openCurrent()
         startWatch()
@@ -264,6 +272,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        box.addView(row("⟳  刷新页面") { dlg.dismiss(); reloadKeepingScroll() })
         box.addView(row("🧹  瘦身（折叠老消息）") { dlg.dismiss(); doFold() })
         box.addView(row("＋  添加更多 AI") { dlg.dismiss(); addAiDialog(null) })
         box.addView(row("⚙  打开地址栏") {
@@ -331,23 +340,85 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun editOrDelete(ai: AiEntry) {
+        val items = arrayOf("编辑", "删除", "启动容器", "停止容器", "重启 dsh 服务")
         AlertDialog.Builder(this)
             .setTitle(ai.name)
-            .setItems(arrayOf("编辑", "删除")) { _, which ->
-                if (which == 0) {
-                    addAiDialog(ai)
-                } else {
-                    val list = loadAis().filterNot { it.name == ai.name }
-                    saveAis(list)
-                    if (prefs.getString("current", "") == ai.name) {
-                        prefs.edit().putString("current", list.firstOrNull()?.name ?: "dsh").apply()
-                        openCurrent()
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> addAiDialog(ai)
+                    1 -> {
+                        val list = loadAis().filterNot { it.name == ai.name }
+                        saveAis(list)
+                        if (prefs.getString("current", "") == ai.name) {
+                            prefs.edit().putString("current", list.firstOrNull()?.name ?: "dsh").apply()
+                            openCurrent()
+                        }
+                        toast("已删除 ${ai.name}")
                     }
-                    toast("已删除 ${ai.name}")
+                    2 -> containerStart()
+                    3 -> containerStop()
+                    4 -> serviceRestart()
                 }
             }
             .show()
     }
+
+    // ---------- 容器控制（需要 root） ----------
+
+    private val DSP = "/data/local/Droidspaces/bin/droidspaces"
+
+    private fun runSu(cmd: String, onDone: (Boolean, String) -> Unit) {
+        toast("执行中…")
+        Thread {
+            val out = StringBuilder()
+            var ok = false
+            try {
+                val p = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+                p.inputStream.bufferedReader().forEachLine { out.appendLine(it) }
+                ok = p.waitFor() == 0
+            } catch (e: Exception) {
+                out.append(e.javaClass.simpleName).append(": ").append(e.message)
+            }
+            runOnUiThread { onDone(ok, out.toString().trim().take(300)) }
+        }.start()
+    }
+
+    private fun containerStart() {
+        runSu("$DSP -n ubdsh start") { ok, out ->
+            if (!ok) { toast("启动失败：${out.ifBlank { "无输出" }}"); return@runSu }
+            toast("容器已启动，等待 dsh 就绪…")
+            Thread {
+                var ready = false
+                for (i in 0 until 60) {
+                    val r = fetchTokenUrl("http://127.0.0.1:3081/token")
+                    if (r.first != null) { ready = true; break }
+                    Thread.sleep(1000)
+                }
+                runOnUiThread {
+                    if (ready) { toast("dsh 已就绪"); openCurrent() }
+                    else toast("等不到 dsh，请看 Droidspaces 日志")
+                }
+            }.start()
+        }
+    }
+
+    private fun containerStop() {
+        runSu("$DSP -n ubdsh stop") { ok, out ->
+            toast(if (ok) "容器已停止" else "停止失败：${out.ifBlank { "无输出" }}")
+        }
+    }
+
+    private fun serviceRestart() {
+        runSu("$DSP -n ubdsh run -- systemctl restart dsh") { ok, out ->
+            toast(if (ok) "dsh 服务已重启" else "重启失败：${out.ifBlank { "无输出" }}")
+            if (ok) Thread {
+                Thread.sleep(3000)
+                runOnUiThread { openCurrent() }
+            }.start()
+        }
+    }
+
+    private fun isTerminal(url: String?): Boolean = url?.contains(":7681") == true
 
     // ---------- 悬浮窗服务 ----------
 
@@ -386,10 +457,16 @@ class MainActivity : AppCompatActivity() {
             if (p.size < 2) return@mapNotNull null
             AiEntry(p[0], p[1], p.getOrElse(2) { "" })
         }.toMutableList()
+        var changed = false
         if (list.none { it.name == "dsh" }) {
             list.add(0, AiEntry("dsh", "http://127.0.0.1:3080/", "http://127.0.0.1:3081/token"))
-            saveAis(list)
+            changed = true
         }
+        if (list.none { it.name == "终端" }) {
+            list.add(AiEntry("终端", "http://127.0.0.1:7681/", ""))
+            changed = true
+        }
+        if (changed) saveAis(list)
         return list
     }
 
