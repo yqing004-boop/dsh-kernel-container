@@ -340,7 +340,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun editOrDelete(ai: AiEntry) {
-        val items = arrayOf("编辑", "删除", "启动容器", "停止容器", "重启 dsh 服务")
+        val items = arrayOf("编辑", "删除", "重启 dsh 服务")
         AlertDialog.Builder(this)
             .setTitle(ai.name)
             .setItems(items) { _, which ->
@@ -355,9 +355,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         toast("已删除 ${ai.name}")
                     }
-                    2 -> containerStart()
-                    3 -> containerStop()
-                    4 -> serviceRestart()
+                    2 -> serviceRestart()
                 }
             }
             .show()
@@ -383,30 +381,7 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun containerStart() {
-        runSu("$DSP -n ubdsh start") { ok, out ->
-            if (!ok) { toast("启动失败：${out.ifBlank { "无输出" }}"); return@runSu }
-            toast("容器已启动，等待 dsh 就绪…")
-            Thread {
-                var ready = false
-                for (i in 0 until 60) {
-                    val r = fetchTokenUrl("http://127.0.0.1:3081/token")
-                    if (r.first != null) { ready = true; break }
-                    Thread.sleep(1000)
-                }
-                runOnUiThread {
-                    if (ready) { toast("dsh 已就绪"); openCurrent() }
-                    else toast("等不到 dsh，请看 Droidspaces 日志")
-                }
-            }.start()
-        }
-    }
 
-    private fun containerStop() {
-        runSu("$DSP -n ubdsh stop") { ok, out ->
-            toast(if (ok) "容器已停止" else "停止失败：${out.ifBlank { "无输出" }}")
-        }
-    }
 
     private fun serviceRestart() {
         runSu("$DSP -n ubdsh run -- systemctl restart dsh") { ok, out ->
