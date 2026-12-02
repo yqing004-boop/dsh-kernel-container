@@ -119,6 +119,11 @@ class MainActivity : AppCompatActivity() {
 
         setupBall()
         setupBar()
+        findViewById<TextView>(R.id.btnTopReload).setOnClickListener {
+            toast("刷新页面…")
+            reloadKeepingScroll()
+        }
+        ball.post { applySavedBallPos() }
         openCurrent()
         startWatch()
         if (intent?.getBooleanExtra("showMenu", false) == true) {
@@ -174,6 +179,10 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    prefs.edit()
+                        .putInt("ball_x", lp.leftMargin)
+                        .putInt("ball_y", lp.topMargin)
+                        .apply()
                     if (!dragged) showMenu()
                     true
                 }
@@ -184,6 +193,26 @@ class MainActivity : AppCompatActivity() {
             doFold()
             true
         }
+    }
+
+    /** 恢复上次拖到的位置；没有记录时落在右下角。 */
+    private fun applySavedBallPos() {
+        val parent = ball.parent as? View ?: return
+        val lp = ball.layoutParams as FrameLayout.LayoutParams
+        val maxX = (parent.width - ball.width).coerceAtLeast(0)
+        val maxY = (parent.height - ball.height).coerceAtLeast(0)
+        val px = prefs.getInt("ball_x", -1)
+        val py = prefs.getInt("ball_y", -1)
+        lp.gravity = Gravity.TOP or Gravity.START
+        if (px >= 0 && py >= 0) {
+            lp.leftMargin = px.coerceIn(0, maxX)
+            lp.topMargin = py.coerceIn(0, maxY)
+        } else {
+            val m = (16 * resources.displayMetrics.density).toInt()
+            lp.leftMargin = (maxX - m).coerceAtLeast(0)
+            lp.topMargin = (maxY - m).coerceAtLeast(0)
+        }
+        ball.layoutParams = lp
     }
 
     // ---------- 圆角蓝色弹窗 ----------
