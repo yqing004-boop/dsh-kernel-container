@@ -20,6 +20,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.webkit.HttpAuthHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -35,13 +36,20 @@ import androidx.appcompat.app.AppCompatActivity
 
 data class AiEntry(val name: String, val url: String, val tokenUrl: String)
 
+/**
+ * 多 AI 壳：每个 AI 一个独立 WebView，切换时只显隐，不重新加载 → 页面状态保留。
+ */
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var web: WebView
+    private lateinit var webHost: FrameLayout
     private lateinit var barWrap: View
     private lateinit var input: EditText
     private lateinit var ball: TextView
     private lateinit var prefs: SharedPreferences
+
+    private val pages = LinkedHashMap<String, WebView>()
+    private val loaded = HashSet<String>()
+    private var currentKey: String = "dsh"
 
     private var retried = 0
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -53,6 +61,9 @@ class MainActivity : AppCompatActivity() {
     private val FOLD_KEEP = 200
     private val RELOAD_AT = 1800
     private val REQ_FILE = 1001
+    private val MAX_PAGES = 4
+
+    private fun cur(): WebView? = pages[currentKey]
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,38 +71,83 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         prefs = getSharedPreferences("cfg", MODE_PRIVATE)
-        web = findViewById(R.id.web)
+        webHost = findViewById(R.id.webHost)
         barWrap = findViewById(R.id.barWrap)
         input = findViewById(R.id.input)
         ball = findViewById(R.id.ball)
         guard = runCatching { assets.open("guard.js").bufferedReader().readText() }.getOrDefault("")
 
-        web.settings.apply {
+        setupBall()
+        setupBar()
+        buildKeyBar()
+        ball.post { applySavedBallPos() }
+        openCurrent()
+        startWatch()
+        if (intent?.getBooleanExtra("showMenu", false) == true) {
+            ball.postDelayed({ showMenu() }, 300)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent?.getBooleanExtra("showMenu", false) == true) showMenu()
+    }
+
+    // ---------- 页面管理 ----------
+
+    private fun createPage(entry: AiEntry): WebView {
+        val wv = WebView(this)
+        val terminal = isTerminal(entry.url)
+        wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            useWideViewPort = true
-            loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = true
             setSupportMultipleWindows(false)
+            if (terminal) {
+                useWideViewPort = false
+                loadWithOverviewMode = false
+                textZoom = 100
+                builtInZoomControls = false
+                displayZoomControls = false
+            } else {
+                useWideViewPort = true
+                loadWithOverviewMode = true
+            }
         }
 
-        web.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (guard.isNotBlank() && !isTerminal(url)) view?.evaluateJavascript(guard, null)
-                if (!isTerminal(url)) restoreScroll(view) else fixTerminalViewport(view)
-                view?.evaluateJavascript(
-                    "(document.body && document.body.innerText || '').slice(0,120)"
-                ) { text ->
-                    if ((text ?: "").contains("authentication required") && retried < 2) {
-                        retried++
-                        toast("未授权，正在重新取 token…")
-                        openCurrent()
+                if (isTerminal(url)) {
+                    fixTerminalViewport(view)
+                } else {
+                    if (guard.isNotBlank()) view?.evaluateJavascript(guard, null)
+                    restoreScroll(entry.name, view)
+                    view?.evaluateJavascript(
+                        "(document.body && document.body.innerText || '').slice(0,120)"
+                    ) { text ->
+                        if ((text ?: "").contains("authentication required") && retried < 2) {
+                            retried++
+                            toast("未授权，正在重新取 token…")
+                            openCurrent()
+                        }
                     }
                 }
+            }
+
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                handler?.proceed(
+                    prefs.getString("ttyd_user", "opencode") ?: "opencode",
+                    prefs.getString("ttyd_pass", "131452") ?: "131452"
+                )
             }
 
             override fun onReceivedError(
@@ -99,28 +155,16 @@ class MainActivity : AppCompatActivity() {
                 request: android.webkit.WebResourceRequest?,
                 error: android.webkit.WebResourceError?
             ) {
-                if (isTerminal(web.url) && request?.isForMainFrame == true) {
+                if (isTerminal(wv.url) && request?.isForMainFrame == true) {
                     toast("加载失败：${error?.description}")
                 }
             }
-
-            override fun onReceivedHttpAuthRequest(
-                view: WebView?,
-                handler: android.webkit.HttpAuthHandler?,
-                host: String?,
-                realm: String?
-            ) {
-                handler?.proceed(
-                    prefs.getString("ttyd_user", "admin") ?: "admin",
-                    prefs.getString("ttyd_pass", "131452") ?: "131452"
-                )
-            }
         }
 
-        web.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
                 val t = msg?.message() ?: return false
-                if (isTerminal(web.url) &&
+                if (isTerminal(wv.url) &&
                     msg.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR
                 ) toast("[js] ${t.take(100)}")
                 return false
@@ -147,34 +191,71 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        setupBall()
-        setupBar()
-        buildKeyBar()
-        ball.post { applySavedBallPos() }
-        openCurrent()
-        startWatch()
-        if (intent?.getBooleanExtra("showMenu", false) == true) {
-            ball.postDelayed({ showMenu() }, 300)
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        wv.visibility = View.GONE
+        webHost.addView(wv, lp)
+        return wv
+    }
+
+    private fun currentEntry(): AiEntry {
+        val name = prefs.getString("current", "dsh") ?: "dsh"
+        val list = loadAis()
+        return list.firstOrNull { it.name == name } ?: list.first()
+    }
+
+    private fun openCurrent() {
+        retried = 0
+        val entry = currentEntry()
+        currentKey = entry.name
+
+        // 保存旧页面滚动位置
+        pages[currentKey]?.let { }
+        prefs.edit().putString("current", entry.name).apply()
+
+        val wv = pages[entry.name] ?: createPage(entry).also { pages[entry.name] = it }
+
+        pages.forEach { (k, v) -> v.visibility = if (k == entry.name) View.VISIBLE else View.GONE }
+        showKeyBar(isTerminal(entry.url))
+        input.setText(entry.url)
+
+        if (!loaded.contains(entry.name)) {
+            loaded.add(entry.name)
+            loadWithToken(entry, wv)
+        }
+        trimPages(entry.name)
+    }
+
+    private fun loadWithToken(entry: AiEntry, wv: WebView) {
+        if (entry.tokenUrl.isBlank()) {
+            wv.loadUrl(entry.url)
+            return
+        }
+        Thread {
+            val res = fetchTokenUrl(entry.tokenUrl)
+            runOnUiThread {
+                if (res.first == null && res.second != null) toast("取 token 失败：${res.second}")
+                wv.loadUrl(res.first ?: entry.url)
+            }
+        }.start()
+    }
+
+    /** 只保留最近使用的几个 WebView，避免内存爆掉。 */
+    private fun trimPages(keep: String) {
+        if (pages.size <= MAX_PAGES) return
+        val victims = pages.keys.filter { it != keep }.take(pages.size - MAX_PAGES)
+        victims.forEach { name ->
+            pages.remove(name)?.let { wv ->
+                webHost.removeView(wv)
+                wv.destroy()
+            }
+            loaded.remove(name)
         }
     }
 
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        if (intent?.getBooleanExtra("showMenu", false) == true) showMenu()
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_FILE) {
-            val cb = fileCallback
-            fileCallback = null
-            cb?.onReceiveValue(
-                WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-            )
-        }
-    }
-
-    // ---------- 应用内悬浮球（可自由拖动） ----------
+    // ---------- 悬浮球 ----------
 
     @SuppressLint("ClickableViewAccessibility")
     private fun setupBall() {
@@ -222,7 +303,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 恢复上次拖到的位置；没有记录时落在右下角。 */
     private fun applySavedBallPos() {
         val parent = ball.parent as? View ?: return
         val lp = ball.layoutParams as FrameLayout.LayoutParams
@@ -242,7 +322,7 @@ class MainActivity : AppCompatActivity() {
         ball.layoutParams = lp
     }
 
-    // ---------- 圆角蓝色弹窗 ----------
+    // ---------- 菜单 ----------
 
     private fun row(text: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView =
         TextView(this).apply {
@@ -271,13 +351,12 @@ class MainActivity : AppCompatActivity() {
             setPadding(40, 32, 40, 28)
             background = resources.getDrawable(R.drawable.dialog_bg, theme)
         }
-        val title = TextView(this).apply {
+        box.addView(TextView(this).apply {
             text = "选择 AI"
             textSize = 20f
             setTextColor(0xFF2F6BFF.toInt())
             setPadding(16, 8, 16, 18)
-        }
-        box.addView(title)
+        })
 
         list.forEach { ai ->
             val mark = if (ai.name == current) "● " else "○ "
@@ -286,18 +365,14 @@ class MainActivity : AppCompatActivity() {
                 editOrDelete(ai)
             }) {
                 dlg.dismiss()
-                prefs.edit().putString("current", ai.name).apply()
-                openCurrent()
+                openCurrentByName(ai.name)
             })
         }
 
         box.addView(row("⟳  刷新页面") { dlg.dismiss(); reloadKeepingScroll() })
         box.addView(row("🧹  瘦身（折叠老消息）") { dlg.dismiss(); doFold() })
         box.addView(row("＋  添加更多 AI") { dlg.dismiss(); addAiDialog(null) })
-        box.addView(row("⚙  打开地址栏") {
-            dlg.dismiss()
-            barWrap.visibility = View.VISIBLE
-        })
+        box.addView(row("⚙  打开地址栏") { dlg.dismiss(); barWrap.visibility = View.VISIBLE })
         box.addView(row(if (isOverlayRunning()) "◉  关闭悬浮在其他应用上" else "◉  悬浮在其他应用上") {
             dlg.dismiss()
             toggleOverlay()
@@ -314,7 +389,14 @@ class MainActivity : AppCompatActivity() {
         dlg.show()
     }
 
-    // ---------- 增 / 改 / 删 ----------
+    private fun openCurrentByName(name: String) {
+        // 记录旧页面滚动
+        cur()?.let { saveScroll(currentKey) }
+        prefs.edit().putString("current", name).apply()
+        openCurrent()
+    }
+
+    // ---------- 增改删 ----------
 
     private fun addAiDialog(existing: AiEntry?) {
         val box = LinearLayout(this).apply {
@@ -351,6 +433,8 @@ class MainActivity : AppCompatActivity() {
                 list.removeAll { it.name == n }
                 list.add(AiEntry(n, u, t))
                 saveAis(list)
+                pages.remove(n)?.let { webHost.removeView(it); it.destroy() }
+                loaded.remove(n)
                 prefs.edit().putString("current", n).apply()
                 openCurrent()
             }
@@ -359,15 +443,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun editOrDelete(ai: AiEntry) {
-        val items = arrayOf("编辑", "删除", "重启 dsh 服务")
         AlertDialog.Builder(this)
             .setTitle(ai.name)
-            .setItems(items) { _, which ->
+            .setItems(arrayOf("编辑", "删除", "重启 dsh 服务")) { _, which ->
                 when (which) {
                     0 -> addAiDialog(ai)
                     1 -> {
                         val list = loadAis().filterNot { it.name == ai.name }
                         saveAis(list)
+                        pages.remove(ai.name)?.let { webHost.removeView(it); it.destroy() }
+                        loaded.remove(ai.name)
                         if (prefs.getString("current", "") == ai.name) {
                             prefs.edit().putString("current", list.firstOrNull()?.name ?: "dsh").apply()
                             openCurrent()
@@ -380,7 +465,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------- 容器控制（需要 root） ----------
+    // ---------- 容器服务 ----------
 
     private val DSP = "/data/local/Droidspaces/bin/droidspaces"
 
@@ -400,38 +485,89 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-
-
     private fun serviceRestart() {
         runSu("$DSP -n ubdsh run -- systemctl restart dsh") { ok, out ->
             toast(if (ok) "dsh 服务已重启" else "重启失败：${out.ifBlank { "无输出" }}")
             if (ok) Thread {
                 Thread.sleep(3000)
-                runOnUiThread { openCurrent() }
+                runOnUiThread { loaded.remove("dsh"); openCurrent() }
             }.start()
         }
     }
 
-    private fun isTerminal(url: String?): Boolean = url?.contains(":7681") == true
+    // ---------- 存储 ----------
 
-    /** ttyd 页面没有 viewport meta，必须按设备宽度布局，否则 xterm 算错尺寸变黑屏。 */
-    private fun applyViewport(url: String) {
-        web.settings.apply {
-            if (isTerminal(url)) {
-                useWideViewPort = false
-                loadWithOverviewMode = false
-                textZoom = 100
-                builtInZoomControls = false
-                displayZoomControls = false
-            } else {
-                useWideViewPort = true
-                loadWithOverviewMode = true
-            }
+    private fun loadAis(): List<AiEntry> {
+        val raw = prefs.getString("ais", "").orEmpty()
+        val list = raw.split("\n").mapNotNull { line ->
+            if (line.isBlank()) return@mapNotNull null
+            val p = line.split("\u0001")
+            if (p.size < 2) return@mapNotNull null
+            AiEntry(p[0], p[1], p.getOrElse(2) { "" })
+        }.toMutableList()
+        var changed = false
+        if (list.none { it.name == "dsh" }) {
+            list.add(0, AiEntry("dsh", "http://127.0.0.1:3080/", "http://127.0.0.1:3081/token"))
+            changed = true
         }
-        showKeyBar(isTerminal(url))
+        if (list.none { it.name == "opencode" }) {
+            list.add(AiEntry("opencode", "http://127.0.0.1:4097/", ""))
+            changed = true
+        }
+        if (changed) saveAis(list)
+        return list
     }
 
-    /** 终端页加载后补 viewport meta，触发 resize，并注入按键助手。 */
+    private fun saveAis(list: List<AiEntry>) {
+        prefs.edit().putString("ais", list.joinToString("\n") {
+            "${it.name}\u0001${it.url}\u0001${it.tokenUrl}"
+        }).apply()
+    }
+
+    // ---------- token ----------
+
+    private fun fetchTokenUrl(tokenUrl: String): Pair<String?, String?> = try {
+        val conn = java.net.URL(tokenUrl).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 2000; conn.readTimeout = 2000
+        val code = conn.responseCode
+        val body = if (code in 200..299) conn.inputStream.bufferedReader().readText()
+        else conn.errorStream?.bufferedReader()?.readText().orEmpty()
+        conn.disconnect()
+        val url = Regex("\"url\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+        if (url != null) Pair(url, null) else Pair(null, "HTTP $code ${body.take(60)}")
+    } catch (e: Exception) {
+        Pair(null, "${e.javaClass.simpleName}: ${e.message}")
+    }
+
+    // ---------- 地址栏 ----------
+
+    private fun setupBar() {
+        findViewById<Button>(R.id.btnOpen).setOnClickListener {
+            val u = input.text.toString().trim()
+            if (u.isNotEmpty()) {
+                retried = 0
+                cur()?.let { wv ->
+                    wv.settings.useWideViewPort = !isTerminal(u)
+                    wv.settings.loadWithOverviewMode = !isTerminal(u)
+                    wv.loadUrl(u)
+                    loaded.add(currentKey)
+                }
+            }
+        }
+        findViewById<Button>(R.id.btnReload).setOnClickListener { reloadKeepingScroll() }
+        findViewById<Button>(R.id.btnHide).setOnClickListener { barWrap.visibility = View.GONE }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO) {
+                findViewById<Button>(R.id.btnOpen).performClick(); true
+            } else false
+        }
+    }
+
+    // ---------- 终端页 ----------
+
+    private fun isTerminal(url: String?): Boolean =
+        url?.contains(":7681") == true || url?.contains(":4097") == true
+
     private fun fixTerminalViewport(view: WebView?) {
         val js = "(function(){ if(!document.querySelector('meta[name=viewport]')){" +
             "var m=document.createElement('meta');m.name='viewport';" +
@@ -449,8 +585,6 @@ class MainActivity : AppCompatActivity() {
             "})();"
         view?.evaluateJavascript(js, null)
     }
-
-    // ---------- 终端快捷按键条 ----------
 
     private lateinit var keybarWrap: View
 
@@ -482,7 +616,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(26, 12, 26, 12)
                 setBackgroundResource(R.drawable.row_bg)
                 setOnClickListener {
-                    web.evaluateJavascript("if(typeof __send==='function'){ $js }", null)
+                    cur()?.evaluateJavascript("if(typeof __send==='function'){ $js }", null)
                 }
             }
             val lp = LinearLayout.LayoutParams(
@@ -498,154 +632,67 @@ class MainActivity : AppCompatActivity() {
         keybarWrap.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    // ---------- 悬浮窗服务 ----------
+    // ---------- 滚动 / 瘦身 / 守护 ----------
 
-    private fun isOverlayRunning(): Boolean =
-        prefs.getBoolean("overlay", false)
+    private fun scrollKey(name: String): String = "scroll_$name"
 
-    private fun toggleOverlay() {
-        if (isOverlayRunning()) {
-            stopService(Intent(this, FloatingService::class.java))
-            prefs.edit().putBoolean("overlay", false).apply()
-            toast("已关闭系统悬浮球")
-            return
+    private fun saveScroll(name: String) {
+        val wv = pages[name] ?: return
+        wv.evaluateJavascript("(document.scrollingElement||document.documentElement).scrollTop") { v ->
+            val y = v?.trim('"')?.toFloatOrNull()?.toInt() ?: 0
+            if (y > 0) prefs.edit().putInt(scrollKey(name), y).apply()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            toast("请先授予「显示在其他应用上层」权限")
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
-            return
-        }
-        startForegroundService(Intent(this, FloatingService::class.java))
-        prefs.edit().putBoolean("overlay", true).apply()
-        toast("已开启系统悬浮球（长按球关闭）")
     }
 
-    // ---------- 存储 ----------
-
-    private fun loadAis(): List<AiEntry> {
-        val raw = prefs.getString("ais", "").orEmpty()
-        val list = raw.split("\n").mapNotNull { line ->
-            if (line.isBlank()) return@mapNotNull null
-            val p = line.split("\u0001")
-            if (p.size < 2) return@mapNotNull null
-            AiEntry(p[0], p[1], p.getOrElse(2) { "" })
-        }.toMutableList()
-        var changed = false
-        if (list.none { it.name == "dsh" }) {
-            list.add(0, AiEntry("dsh", "http://127.0.0.1:3080/", "http://127.0.0.1:3081/token"))
-            changed = true
-        }
-        if (list.none { it.name == "终端" }) {
-            list.add(AiEntry("终端", "http://127.0.0.1:7681/", ""))
-            changed = true
-        }
-        if (changed) saveAis(list)
-        return list
+    private fun restoreScroll(name: String, view: WebView?) {
+        val y = prefs.getInt(scrollKey(name), 0)
+        if (y <= 0) return
+        view?.postDelayed({
+            view.evaluateJavascript("typeof __dshg !== 'undefined' && __dshg.restore($y)", null)
+        }, 1500)
     }
 
-    private fun saveAis(list: List<AiEntry>) {
-        prefs.edit().putString("ais", list.joinToString("\n") {
-            "${it.name}\u0001${it.url}\u0001${it.tokenUrl}"
-        }).apply()
-    }
-
-    // ---------- 打开 ----------
-
-    private fun openCurrent() {
-        retried = 0
-        val list = loadAis()
-        val current = prefs.getString("current", "dsh") ?: "dsh"
-        val entry = list.firstOrNull { it.name == current } ?: list.first()
-        input.setText(entry.url)
-        if (entry.tokenUrl.isBlank()) { applyViewport(entry.url); web.loadUrl(entry.url); return }
-        Thread {
-            val res = fetchTokenUrl(entry.tokenUrl)
-            runOnUiThread {
-                if (res.first == null && res.second != null) toast("取 token 失败：${res.second}")
-                val target = res.first ?: entry.url
-                applyViewport(target)
-                web.loadUrl(target)
-            }
-        }.start()
-    }
-
-    private fun fetchTokenUrl(tokenUrl: String): Pair<String?, String?> = try {
-        val conn = java.net.URL(tokenUrl).openConnection() as java.net.HttpURLConnection
-        conn.connectTimeout = 2000; conn.readTimeout = 2000
-        val code = conn.responseCode
-        val body = if (code in 200..299) conn.inputStream.bufferedReader().readText()
-        else conn.errorStream?.bufferedReader()?.readText().orEmpty()
-        conn.disconnect()
-        val url = Regex("\"url\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-        if (url != null) Pair(url, null) else Pair(null, "HTTP $code ${body.take(60)}")
-    } catch (e: Exception) {
-        Pair(null, "${e.javaClass.simpleName}: ${e.message}")
-    }
-
-    // ---------- 地址栏 ----------
-
-    private fun setupBar() {
-        findViewById<Button>(R.id.btnOpen).setOnClickListener {
-            val u = input.text.toString().trim()
-            if (u.isNotEmpty()) { retried = 0; applyViewport(u); web.loadUrl(u) }
-        }
-        findViewById<Button>(R.id.btnReload).setOnClickListener { reloadKeepingScroll() }
-        findViewById<Button>(R.id.btnHide).setOnClickListener { barWrap.visibility = View.GONE }
-        input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO) {
-                findViewById<Button>(R.id.btnOpen).performClick(); true
-            } else false
+    private fun reloadKeepingScroll() {
+        val wv = cur() ?: return
+        wv.evaluateJavascript("(document.scrollingElement||document.documentElement).scrollTop") { v ->
+            val y = v?.trim('"')?.toFloatOrNull()?.toInt() ?: 0
+            prefs.edit().putInt(scrollKey(currentKey), y).apply()
+            wv.reload()
         }
     }
 
     private fun doFold() {
-        web.evaluateJavascript("typeof __dshg !== 'undefined' ? __dshg.fold($FOLD_KEEP) : 0") { n ->
+        cur()?.evaluateJavascript("typeof __dshg !== 'undefined' ? __dshg.fold($FOLD_KEEP) : 0") { n ->
             val k = (n ?: "0").trim('"')
             if (k == "0") toast("消息不多，无需瘦身") else toast("已折叠 $k 条老消息")
         }
     }
-
-    private fun scrollKey(): String = "scroll_" + (prefs.getString("current", "dsh") ?: "dsh")
-
-    private fun restoreScroll(view: WebView?) {
-        val y = prefs.getInt(scrollKey(), 0)
-        if (y <= 0) return
-        view?.postDelayed({ view.evaluateJavascript("typeof __dshg !== 'undefined' && __dshg.restore($y)", null) }, 1500)
-    }
-
-    private fun reloadKeepingScroll() {
-        web.evaluateJavascript("(document.scrollingElement||document.documentElement).scrollTop") { v ->
-            val y = v?.trim('"')?.toFloatOrNull()?.toInt() ?: 0
-            prefs.edit().putInt(scrollKey(), y).apply()
-            web.reload()
-        }
-    }
-
-    // ---------- 长对话保护 ----------
 
     private fun startWatch() {
         if (watching) return
         watching = true
         handler.post(object : Runnable {
             override fun run() {
-                web.evaluateJavascript("typeof __dshg !== 'undefined' ? JSON.stringify(__dshg.stats()) : ''") { raw ->
-                    val s = raw ?: ""
-                    if (s.length > 10) {
-                        val nodes = num(s, "nodes")
-                        val idle = num(s, "idleMs")
-                        val scroll = num(s, "scroll")
-                        if (scroll > 0) prefs.edit().putInt(scrollKey(), scroll).apply()
-                        when {
-                            nodes >= RELOAD_AT && idle > 5000 -> {
-                                toast("消息过多，正在自动刷新…")
-                                reloadKeepingScroll()
+                val wv = cur()
+                if (wv != null && !isTerminal(wv.url)) {
+                    wv.evaluateJavascript(
+                        "typeof __dshg !== 'undefined' ? JSON.stringify(__dshg.stats()) : ''"
+                    ) { raw ->
+                        val s = raw ?: ""
+                        if (s.length > 10) {
+                            val nodes = num(s, "nodes")
+                            val idle = num(s, "idleMs")
+                            val scroll = num(s, "scroll")
+                            if (scroll > 0) prefs.edit().putInt(scrollKey(currentKey), scroll).apply()
+                            when {
+                                nodes >= RELOAD_AT && idle > 5000 -> {
+                                    toast("消息过多，正在自动刷新…")
+                                    reloadKeepingScroll()
+                                }
+                                nodes >= FOLD_AT -> wv.evaluateJavascript(
+                                    "typeof __dshg !== 'undefined' && __dshg.fold($FOLD_KEEP)", null
+                                )
                             }
-                            nodes >= FOLD_AT -> web.evaluateJavascript("typeof __dshg !== 'undefined' && __dshg.fold($FOLD_KEEP)", null)
                         }
                     }
                 }
@@ -657,15 +704,49 @@ class MainActivity : AppCompatActivity() {
     private fun num(json: String, key: String): Int =
         Regex("\"$key\"\\s*:\\s*(\\d+)").find(json)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
+    // ---------- 系统悬浮球 ----------
+
+    private fun isOverlayRunning(): Boolean = prefs.getBoolean("overlay", false)
+
+    private fun toggleOverlay() {
+        if (isOverlayRunning()) {
+            stopService(Intent(this, FloatingService::class.java))
+            prefs.edit().putBoolean("overlay", false).apply()
+            toast("已关闭系统悬浮球")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            toast("请先授予「显示在其他应用上层」权限")
+            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            return
+        }
+        startForegroundService(Intent(this, FloatingService::class.java))
+        prefs.edit().putBoolean("overlay", true).apply()
+        toast("已开启系统悬浮球（长按球关闭）")
+    }
+
+    // ---------- 生命周期 ----------
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            val cb = fileCallback
+            fileCallback = null
+            cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
+        }
+    }
+
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     override fun onBackPressed() {
-        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+        val wv = cur()
+        if (wv != null && wv.canGoBack()) wv.goBack() else super.onBackPressed()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        web.destroy()
+        pages.values.forEach { runCatching { it.destroy() } }
+        pages.clear()
         super.onDestroy()
     }
 }
