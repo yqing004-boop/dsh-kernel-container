@@ -123,7 +123,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (isTerminal(url)) {
                     fixTerminalViewport(view)
-                } else {
+                } else if (url?.contains(":3080") == true) {
                     if (guard.isNotBlank()) view?.evaluateJavascript(guard, null)
                     restoreScroll(entry.name, view)
                     view?.evaluateJavascript(
@@ -445,10 +445,12 @@ class MainActivity : AppCompatActivity() {
     private fun editOrDelete(ai: AiEntry) {
         AlertDialog.Builder(this)
             .setTitle(ai.name)
-            .setItems(arrayOf("编辑", "删除", "重启 dsh 服务")) { _, which ->
+            .setItems(arrayOf("编辑", "上移", "下移", "删除", "重启 dsh 服务")) { _, which ->
                 when (which) {
                     0 -> addAiDialog(ai)
-                    1 -> {
+                    1 -> moveAi(ai, -1)
+                    2 -> moveAi(ai, 1)
+                    3 -> {
                         val list = loadAis().filterNot { it.name == ai.name }
                         saveAis(list)
                         pages.remove(ai.name)?.let { webHost.removeView(it); it.destroy() }
@@ -459,10 +461,21 @@ class MainActivity : AppCompatActivity() {
                         }
                         toast("已删除 ${ai.name}")
                     }
-                    2 -> serviceRestart()
+                    else -> serviceRestart()
                 }
             }
             .show()
+    }
+
+    private fun moveAi(ai: AiEntry, delta: Int) {
+        val list = loadAis().toMutableList()
+        val i = list.indexOfFirst { it.name == ai.name }
+        if (i < 0) return
+        val j = i + delta
+        if (j < 0 || j >= list.size) { toast("已经到顶/到底了"); return }
+        val tmp = list[i]; list[i] = list[j]; list[j] = tmp
+        saveAis(list)
+        toast("已" + if (delta < 0) "上移" else "下移")
     }
 
     // ---------- 容器服务 ----------
@@ -565,8 +578,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- 终端页 ----------
 
-    private fun isTerminal(url: String?): Boolean =
-        url?.contains(":7681") == true || url?.contains(":4097") == true
+    private fun isTerminal(url: String?): Boolean = url?.contains(":7681") == true
 
     private fun fixTerminalViewport(view: WebView?) {
         val js = "(function(){ if(!document.querySelector('meta[name=viewport]')){" +
